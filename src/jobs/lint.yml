@@ -7,10 +7,10 @@ parameters:
   checker_ref:
     description: >
       Git ref used to install the orb-lint CLI. Production consumers should
-      omit this parameter; version 0.0.1 defaults to release tag v0.0.1.
+      omit this parameter to install the CLI from the matching release tag.
       Development/test-deploy pipelines pass the current commit SHA.
     type: string
-    default: v0.0.1
+    default: v0.2.0
 
 docker:
   - image: cimg/python:3.12

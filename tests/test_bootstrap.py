@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+from importlib import metadata
 import os
 from pathlib import Path
 import subprocess
 import tempfile
 import textwrap
 import unittest
+
+import yaml
+
+from orb_lint import __version__
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALL_SCRIPT = ROOT / "src" / "scripts" / "install.sh"
@@ -16,13 +21,28 @@ class BootstrapContractTests(unittest.TestCase):
     def test_production_job_defaults_to_matching_release_tag(self) -> None:
         job = (ROOT / "src" / "jobs" / "lint.yml").read_text(encoding="utf-8")
 
-        self.assertIn("checker_ref:", job)
-        self.assertIn("default: v0.0.1", job)
+        checker_ref = yaml.safe_load(job)["parameters"]["checker_ref"]["default"]
+        self.assertEqual(checker_ref, f"v{__version__}")
         self.assertIn(
             "ORB_LINT_CHECKER_REF: << parameters.checker_ref >>",
             job,
         )
         self.assertIn("command: <<include(scripts/run.sh)>>", job)
+
+    def test_package_metadata_matches_runtime_version(self) -> None:
+        try:
+            package_version = metadata.version("orb-lint")
+        except metadata.PackageNotFoundError:
+            self.skipTest("Package metadata is available after installing orb-lint")
+
+        self.assertEqual(package_version, __version__)
+
+    def test_production_example_uses_matching_orb_and_default_cli(self) -> None:
+        example = ROOT / "src" / "examples" / "lint_repository.yml"
+        usage = yaml.safe_load(example.read_text(encoding="utf-8"))["usage"]
+
+        self.assertEqual(usage["orbs"]["orb-lint"], f"orbss/orb-lint@{__version__}")
+        self.assertIn("orb-lint/lint", usage["workflows"]["lint-orb"]["jobs"])
 
     def test_test_deploy_uses_current_commit_for_dev_orb_and_cli(self) -> None:
         config = (ROOT / ".circleci" / "test-deploy.yml").read_text(
@@ -86,7 +106,7 @@ class BootstrapContractTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 23)
         self.assertIn("@does-not-exist", captured)
-        self.assertNotIn("@v0.0.1", captured)
+        self.assertEqual(captured.splitlines().count("install"), 1)
 
     def test_expected_install_failure_is_asserted_as_success(self) -> None:
         result, captured = self._run_install(
@@ -205,7 +225,7 @@ class BootstrapContractTests(unittest.TestCase):
                 textwrap.dedent(
                     """\
                     #!/usr/bin/env bash
-                    printf "%s\\n" "$@" > "${ORB_LINT_TEST_CAPTURE}"
+                    printf "%s\\n" "$@" >> "${ORB_LINT_TEST_CAPTURE}"
                     exit "${ORB_LINT_TEST_PYTHON_RC}"
                     """
                 ),
