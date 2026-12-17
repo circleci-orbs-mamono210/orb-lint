@@ -41,14 +41,36 @@ a lint result. Any failure model had to keep that.
 
 | exit | meaning |
 |---|---|
-| `0` | no violation, or warning-severity findings only |
+| `0` | completed with no active errors and no input diagnostics, including warnings alone |
 | `1` | the repository under inspection is at fault |
 | `2` | orb-lint itself, or its environment, could not complete the run |
 
-Exit `1` covers an error-severity `ORB-xxx` finding, an unreadable lint input,
-and an unreadable or invalid `.orb-lint.yml`. Exit `2` is reserved for
-statements about orb-lint, never about the repository; an unclassified
-exception reaching the CLI is exit `2`.
+#### Original Phase 3 decision
+
+Exit `1` covered an error-severity `ORB-xxx` finding, an unreadable lint
+input, and an unreadable or invalid `.orb-lint.yml`. Exit `2` covered
+operational failures, including unclassified exceptions reaching the CLI.
+
+#### 2026-12-17 amendment for v0.3.0 (Redmine #5635)
+
+The [failure model](../failure-model.md) specifies four conditions for
+exit `1`. The first three retain their Phase 3 meanings.
+
+1. An active error-severity rule finding (including `ORB-001`).
+2. A targeted lint input cannot be read or decoded (`INPUT-001`).
+3. The checker configuration `.orb-lint.yml` cannot be read, decoded,
+   parsed or validated (`INPUT-002`).
+4. A target selected by the [self-checks](0011-self-checks-and-input-diagnostics.md#input-failures)
+   was read and decoded, but its YAML has a syntax error (`INPUT-003`).
+
+Condition 4 adds a public diagnostic value to `diagnostics[].diagnostic`.
+It leaves the [JSON v1 shape](0014-json-schema-v1.md) intact. A valid but
+unidentifiable route alone produces no diagnostic. Continue unaffected
+rules and keep their findings and counts. A rule that could not finish has
+no count and makes the run `incomplete`. An input diagnostic forces exit
+`1` even when there are no active errors. Operational failure, including an
+unclassified exception reaching the CLI, still takes precedence with exit
+`2`, empty stdout and no JSON document.
 
 ### Identity namespaces
 
@@ -72,7 +94,7 @@ and is not fixed here.
 ### Boundary with Phase 2
 
 The exit code is computed from the lint result, never from the measurement
-outcome. When a repository input failure prevents a rule from running, that
+outcome. When a repository input failure prevents a rule from completing, that
 rule is recorded as **not evaluated** (the Phase 2 state), not as zero findings,
 and the lint outcome is `incomplete`.
 
@@ -95,10 +117,9 @@ Operational failures get no identity at all because giving them one would put
 them into structured output as if they were facts about the repository. They
 are facts about the run.
 
-Severity is introduced minimally because the Roadmap's promotion workflow
-(warning first, measure, fix, promote in a batch) needs the distinction to
-exist before Phase 5, but does not need any rule other than `ORB-001` to have a
-severity yet.
+Phase 3 introduced severity for `ORB-001` in preparation for the Roadmap's
+promotion workflow. The Phase 4 self-checks start as warnings. Promotion
+requires a separate decision.
 
 ## Consequences
 

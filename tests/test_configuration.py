@@ -42,6 +42,7 @@ class ConfigurationLoadTests(unittest.TestCase):
         self.assertEqual(self._load("ignore:\n"), Configuration())
 
     def test_valid_configuration_is_parsed(self) -> None:
+        # ADR-002 keeps these historical examples separate from real rules.
         configuration = self._load(
             "ignore:\n"
             "  - rule: ORB-003\n"
@@ -64,6 +65,15 @@ class ConfigurationLoadTests(unittest.TestCase):
         self.assertEqual(second.path, ".circleci/test-deploy.yml")
         self.assertEqual(second.expires, date(2026, 12, 31))
         self.assertEqual(second.index, 1)
+        for rule in ("ORB-002", "ORB-004"):
+            with self.subTest(rule=rule):
+                self.assertIsNone(
+                    configuration.matching_ignore(
+                        rule_id=rule,
+                        path=".circleci/test-deploy.yml",
+                        today=date(2026, 12, 17),
+                    )
+                )
 
     def test_quoted_expires_is_accepted(self) -> None:
         configuration = self._load(
@@ -97,6 +107,7 @@ class ConfigurationRejectionTests(ConfigurationLoadTests):
             "unknown entry key": (
                 "ignore:\n  - rule: ORB-001\n    reason: r\n    until: 2026-01-01\n"
             ),
+            "diagnostic as rule": "ignore:\n  - rule: INPUT-003\n    reason: r\n",
             "bad rule format": "ignore:\n  - rule: orb1\n    reason: r\n",
             "absolute path": (
                 "ignore:\n  - rule: ORB-001\n    reason: r\n    path: /etc/x.yml\n"

@@ -26,26 +26,38 @@ Two shortcuts were rejected before designing one:
 
 ### Schema v1
 
+Example updated on 2026-12-17 for #5635. This illustrates a single ignored
+development call under the [configuration example](../configuration-contract.md#file-format).
+The key sets and schema version are unchanged.
+
 ```json
 {
   "schema_version": 1,
   "tool_version": "<orb_lint.__version__>",
   "findings": [
     {
-      "rule": "ORB-001",
-      "severity": "error",
+      "rule": "ORB-004",
+      "severity": "warning",
       "path": ".circleci/test-deploy.yml",
-      "line": 8,
-      "message": "...",
+      "line": 11,
+      "message": "explicit checker_ref on orb-lint/lint",
       "ignored": true,
-      "ignore_reason": "development bootstrap only",
+      "ignore_reason": "exercise candidate refs and installation failures in development",
       "ignore_expires": "2026-12-31"
     }
   ],
-  "diagnostics": [
-    { "diagnostic": "INPUT-002", "path": ".orb-lint.yml", "message": "..." }
-  ]
+  "diagnostics": []
 }
+```
+
+An invalid `.orb-lint.yml` prevents evaluation. In that case `findings`
+is empty and `diagnostics` carries `INPUT-002`. A syntax error in an
+[ADR-011 target](0011-self-checks-and-input-diagnostics.md#input-failures)
+can coexist with findings from completed rules. Its diagnostic has the
+same three keys. This is one array element.
+
+```json
+{ "diagnostic": "INPUT-003", "path": ".circleci/config.yml", "message": "invalid YAML syntax" }
 ```
 
 - `schema_version` is `1`. It is bumped only by a decision record. Additive

@@ -5,6 +5,9 @@ exit code a run produces, and which identity namespace classifies a failure that
 is not a rule finding.
 
 Origin: Phase 3-1 / Redmine #5376, under Phase 3 / #5380.
+The [ADR-003 amendment](adr/0003-severity-exit-and-diagnostic-contract.md#exit-codes)
+of 2026-12-17 specifies the v0.3.0 contract before implementation.
+The v0.2.0 CLI has the first three exit-1 conditions and two diagnostics.
 Related work: configuration and ignore semantics are Phase 3-2 / #5377;
 serialization is Phase 3-3 / #5378 (`docs/adr/0014-json-schema-v1.md`);
 integration verification is Phase 3-4 / #5379
@@ -15,19 +18,21 @@ Repository location: `docs/failure-model.md`.
 
 | exit | meaning |
 |---|---|
-| `0` | no violation, or warning-severity findings only |
+| `0` | completed with no active errors and no input diagnostics, including warnings alone |
 | `1` | the repository under inspection is at fault |
-| `2` | orb-lint itself, or its environment, could not complete the run |
+| `2` | orb-lint itself or its environment could not complete the run |
 
-Exit `1` covers three distinct repository-side conditions:
+Exit `1` covers four repository-side conditions. Any one is sufficient.
 
-- an error-severity `ORB-xxx` violation;
-- a lint input that exists but cannot be read or decoded;
-- an `.orb-lint.yml` that exists but cannot be read, decoded, or validated.
+1. An active error-severity rule finding.
+2. An existing targeted lint input cannot be read or decoded (`INPUT-001`).
+3. The checker configuration `.orb-lint.yml` cannot be read, decoded,
+   parsed or validated (`INPUT-002`).
+4. A targeted YAML file was read and decoded but has a syntax error
+   (`INPUT-003`, added for v0.3.0).
 
-Exit `2` is reserved for statements about orb-lint, not about the repository.
-An unclassified exception reaching the CLI is exit `2`, never exit `1`: a defect
-in the checker must not be reported as a defect in the consumer.
+Exit `2` takes precedence on operational failure. This includes unclassified
+exceptions reaching the CLI and failures to serialize the result.
 
 ### Identity namespaces
 
@@ -40,31 +45,42 @@ A `Diagnostic` rejects any identity outside the `INPUT-` namespace at
 construction, so the separation is enforced by the type rather than by
 convention. Message text is never the identity.
 
-Currently defined diagnostics:
+### Input diagnostics
 
 | identity | condition |
 |---|---|
 | `INPUT-001` | a targeted lint input cannot be read or decoded |
-| `INPUT-002` | `.orb-lint.yml` cannot be read, decoded, or validated |
+| `INPUT-002` | `.orb-lint.yml` cannot be read, decoded, parsed or validated |
+| `INPUT-003` | YAML syntax error after successful read and decoding of a target specified below |
+
+[ADR-011](adr/0011-self-checks-and-input-diagnostics.md#input-failures)
+limits `INPUT-003` to the CI configurations selected by the self-checks,
+including continuation targets, and to `@orb.yml` and `jobs/lint.yml`
+under a matched pack's `source_dir`. A syntax error in `.orb-lint.yml`
+always uses `INPUT-002`. Syntax errors outside the selected files do not
+produce `INPUT-003`. Other rules retain their own read checks. An
+unresolved route alone produces no diagnostic. No input diagnostic can
+be ignored.
 
 An operational failure is converted into neither namespace. It is not evidence
 about the repository, so it produces no finding and no diagnostic.
 
 ### Severity
 
-`Severity` is `warning` or `error`. It exists in this Phase only to separate
-"exit `0` with warnings" from "exit `1` with errors". `ORB-001` keeps `error`
-severity, so its Phase 1 exit-`1` behavior is unchanged. Promoting or demoting
-rules is Phase 5 work, not this Phase's.
-
-Warning-severity findings are still printed. Only the exit code differs.
+`ORB-001` remains an error. `ORB-002` and `ORB-004` are independent
+warnings in the v0.3.0 contract. An active warning is visible and alone
+leaves exit `0`. Only active findings affect enforcement. An input
+diagnostic forces exit `1` even if all findings are ignored.
 
 ### Output streams
 
-The rules below describe the default `--format text`. With `--format json`
-(Phase 3-3 / #5378, ADR-014) stdout carries exactly one JSON document and
-nothing else; diagnostics and operational failures still go to stderr, and on
-exit `2` stdout is empty. Exit codes are identical in both formats.
+Exit codes are identical in both formats. With `--format json`, exits
+`0` and `1` write exactly one deterministic [schema v1](adr/0014-json-schema-v1.md)
+document to stdout. Rule findings stay in `findings`. The new
+`diagnostics[].diagnostic` value adds no fields. Diagnostics also go to
+stderr. Exit `2` leaves stdout empty and emits no JSON.
+
+In the default `--format text` mode the following rules apply.
 
 - Findings are printed to stdout, in the existing
   `path:line: RULE-ID: message` format. An ignored finding is printed too,
@@ -85,23 +101,25 @@ code. A measurement failure does not change the repository-facing result, which
 preserves the Phase 2 separation between lint evaluation, measurement, and
 enforcement.
 
-When a repository input failure prevents evaluation, the affected rule is
-recorded as **not evaluated** rather than as zero findings, and the lint outcome
-is `incomplete`. This reuses the Phase 2 distinction instead of introducing a
-second one.
+A rule that cannot complete is **not evaluated** and has no count. Any
+such rule makes the lint outcome `incomplete`. Preserve the findings and
+pre-ignore counts of all completed rules, including zero. For example,
+`ORB-001` can still find a placeholder in decoded text with a YAML syntax
+error. Keep that finding alongside `INPUT-003`. Invalid checker configuration
+prevents all rules from starting. Internal measurement stays out of JSON.
 
-### Deliberate change to a Phase 2 behavior
+### Phase 3 change to a Phase 2 behavior
 
-Before this Phase, an unclassified exception escaping evaluation propagated out
+Before Phase 3, an unclassified exception escaping evaluation propagated out
 of `main()` as an unhandled traceback. It is now caught and reported as exit
 `2`. The original guarantee is preserved — such an error is still never reported
 as a clean repository — and `tests/test_cli.py` records the change explicitly.
 
-### Not in this Phase
+### Outside the failure model
 
-- JSON serialization and its schema (Phase 3-3);
-- GitHub or CircleCI API access, required checks, and audit state;
-- promoting rules to error severity for enforcement (Phase 5);
+- JSON serialization and its schema, defined in ADR-014
+- GitHub or CircleCI API access, required checks, and audit state
+- promoting rules to error severity for enforcement (Phase 5)
 - auto-fix.
 
 `orb_lint/_configuration.py` (private) owns the authoritative interpretation

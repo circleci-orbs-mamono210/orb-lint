@@ -39,8 +39,19 @@ PROD = ".circleci/config.yml"
 FIXTURES = Path(__file__).parent / "fixtures" / "orb001"
 
 
-def _finding(path: str, line: int = 1, rule_id: str = RULE_ID, **kw) -> Finding:
-    return Finding(rule_id=rule_id, path=path, line=line, message=MESSAGE, **kw)
+def _finding(path: str, line: int = 1) -> Finding:
+    return Finding(rule_id=RULE_ID, path=path, line=line, message=MESSAGE)
+
+
+def _override() -> Finding:
+    # Synthetic input matching the ADR-014 example.
+    return Finding(
+        rule_id="ORB-004",
+        path=DEV,
+        line=11,
+        message="explicit checker_ref on orb-lint/lint",
+        severity="warning",
+    )
 
 
 def _ignore(reason: str, path: str | None = None, expires: date | None = None):
@@ -105,13 +116,21 @@ class SchemaShapeTests(unittest.TestCase):
         )
 
     def test_ignored_finding_with_expires(self) -> None:
+        reason = "exercise candidate refs and installation failures in development"
         result = _EvaluatedFinding(
-            _finding(DEV, 8),
-            _ignore("development bootstrap only", DEV, date(2026, 12, 31)),
+            _override(),
+            IgnoreRule(
+                index=0,
+                rule_id="ORB-004",
+                reason=reason,
+                path=DEV,
+                expires=date(2026, 12, 31),
+            ),
         )
         [finding] = _document((result,), ())["findings"]
+        self.assertEqual((finding["rule"], finding["severity"]), ("ORB-004", "warning"))
         self.assertTrue(finding["ignored"])
-        self.assertEqual(finding["ignore_reason"], "development bootstrap only")
+        self.assertEqual(finding["ignore_reason"], reason)
         self.assertEqual(finding["ignore_expires"], "2026-12-31")
 
     def test_ignored_finding_without_expires(self) -> None:
@@ -122,21 +141,54 @@ class SchemaShapeTests(unittest.TestCase):
         self.assertIsNone(finding["ignore_expires"])
 
     def test_severity_is_carried(self) -> None:
-        result = _EvaluatedFinding(_finding(PROD, severity="warning"))
+        result = _EvaluatedFinding(_override())
         [finding] = _document((result,), ())["findings"]
         self.assertEqual(finding["severity"], "warning")
 
     def test_multiple_findings_and_multiple_rules(self) -> None:
+        # Synthetic inputs to the serializer. No rule discovery is involved.
+        floating_ref = Finding(
+            rule_id="ORB-002",
+            path=DEV,
+            line=1,
+            message="orbss/orb-lint@1 needs a literal three-part version",
+            severity="warning",
+        )
         results = (
             _EvaluatedFinding(_finding(PROD, 3)),
             _EvaluatedFinding(_finding(PROD, 1)),
-            _EvaluatedFinding(_finding(DEV, 1, rule_id="ORB-002")),
+            _EvaluatedFinding(floating_ref),
         )
         findings = _document(results, ())["findings"]
         self.assertEqual(len(findings), 3)
         self.assertEqual(
             [(f["path"], f["line"], f["rule"]) for f in findings],
             [(PROD, 1, RULE_ID), (PROD, 3, RULE_ID), (DEV, 1, "ORB-002")],
+        )
+        self.assertEqual(findings[-1]["severity"], "warning")
+        self.assertEqual(findings[-1]["message"], floating_ref.message)
+
+    def test_syntax_diagnostic_preserves_a_completed_rule_in_v1(self) -> None:
+        # ADR-011 example, supplied directly to test the existing projection.
+        finding = _EvaluatedFinding(_finding(PROD, 1))
+        diagnostic = Diagnostic("INPUT-003", PROD, "invalid YAML syntax")
+        document = _document((finding,), (diagnostic,))
+        self.assertEqual(
+            set(document), {"schema_version", "tool_version", "findings", "diagnostics"}
+        )
+        self.assertEqual(document["schema_version"], 1)
+        [result] = document["findings"]
+        self.assertEqual(result["rule"], RULE_ID)
+        self.assertEqual((result["path"], result["line"]), (PROD, 1))
+        self.assertEqual(
+            document["diagnostics"],
+            [
+                {
+                    "diagnostic": "INPUT-003",
+                    "path": PROD,
+                    "message": "invalid YAML syntax",
+                }
+            ],
         )
 
     def test_diagnostics_are_separate_and_never_findings(self) -> None:

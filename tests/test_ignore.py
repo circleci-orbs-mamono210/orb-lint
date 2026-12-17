@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from orb_lint._execution import _run_repository
 from orb_lint.cli import main
-from orb_lint._configuration import CONFIGURATION_FILENAME
+from orb_lint._configuration import CONFIGURATION_FILENAME, load_configuration
 from orb_lint.failure import EXIT_OK, EXIT_REPOSITORY
 from orb_lint.rules.orb001 import MESSAGE, RULE_ID
 
@@ -81,6 +81,31 @@ class RuleLevelIgnoreTests(IgnoreTestCase):
 
 
 class PathScopedIgnoreTests(IgnoreTestCase):
+    def test_development_override_ignore_matches_one_rule_and_path(self) -> None:
+        with TemporaryDirectory() as directory:
+            target = self._repository(
+                directory,
+                files=(),
+                configuration=(
+                    "ignore:\n  - rule: ORB-004\n"
+                    f"    path: {DEV}\n"
+                    "    reason: exercise candidate refs in development\n"
+                ),
+            )
+            config = load_configuration(target)
+
+        for rule, path, expected in (
+            ("ORB-004", DEV, True),
+            ("ORB-004", PROD, False),
+            ("ORB-002", DEV, False),
+            (RULE_ID, DEV, False),
+        ):
+            with self.subTest(rule=rule, path=path):
+                match = config.matching_ignore(
+                    rule_id=rule, path=path, today=date(2026, 12, 17)
+                )
+                self.assertEqual(match is not None, expected)
+
     def _development_exception(self, directory: str) -> Path:
         return self._repository(
             directory,

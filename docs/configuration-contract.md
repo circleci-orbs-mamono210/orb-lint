@@ -43,16 +43,23 @@ change made with a passing test run, not something left to `pip`.
 
 ### File format
 
+The following v0.3.0 example applies only to explicit CLI refs in the
+development workflow. Use it only after verifying the actual findings and
+path as described in [ADR-011](adr/0011-self-checks-and-input-diagnostics.md#controls-and-the-development-exception).
+The optional date illustrates inclusive expiry.
+
 ```yaml
 ignore:
-  - rule: ORB-003
-    reason: repository specific permanent exception
-
-  - rule: ORB-017
+  - rule: ORB-004
     path: .circleci/test-deploy.yml
-    reason: development bootstrap only
+    reason: exercise candidate refs and installation failures in development
     expires: 2026-12-31
 ```
+
+This leaves `ORB-004` active in `.circleci/config.yml` and `ORB-002` active
+in both files. The historical `ORB-003` and `ORB-017` examples are
+[example-only IDs](adr/0002-rule-id-lifecycle.md). They grant no exception
+to either self-check. Never translate an existing ignore automatically.
 
 `ignore` is the only recognized top-level key. A missing file, an empty file,
 and an empty `ignore` are all valid and ignore nothing.
@@ -141,11 +148,13 @@ the finding is emitted with `ignored: true`, `ignore_reason`, and
 
 Every finding is printed to stdout in evaluation order, whether ignored or not.
 An ignored finding is followed by indented lines naming the entry that
-suppressed it:
+suppressed it. For a single explicit override on line 11 during the
+example's validity period, the v0.3.0 output has this form (illustrative
+message text).
 
 ```text
-.circleci/test-deploy.yml:8: ORB-001: publishing context placeholder ...
-  ignored: development bootstrap only
+.circleci/test-deploy.yml:11: ORB-004: explicit checker_ref on orb-lint/lint
+  ignored: exercise candidate refs and installation failures in development
   expires: 2026-12-31
 orb-lint: OK (1 ignored finding)
 ```
@@ -169,7 +178,9 @@ diagnostics reach enforcement.
 
 Every rejection above raises a repository input failure carrying an `INPUT-002`
 diagnostic and exits `1`, per `docs/failure-model.md`. An unusable configuration
-is never reported as an `ORB-xxx` violation.
+is never reported as an `ORB-xxx` violation. Even a YAML syntax error in
+this file belongs to `INPUT-002`. The new `INPUT-003` applies to the
+self-checks' target files. Neither diagnostic is an eligible ignore ID.
 
 ### Not in this Phase
 
