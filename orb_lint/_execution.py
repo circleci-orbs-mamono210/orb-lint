@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
+from orb_lint._ci import Route, discover_ci
 from orb_lint._measurement import (
     _Evaluation,
     _MeasurementResult,
@@ -79,32 +81,52 @@ def _apply_ignores(
     )
 
 
-def _run_repository(repository: Path) -> _ExecutionResult:
-    target = repository.resolve()
+@dataclass(frozen=True)
+class _Rule:
+    rule_id: str
+    check: Callable[[Path, tuple[Route, ...]], Iterable[Finding]]
+    needs_ci: bool = True
 
-    # Keep evaluation outside the measurement error boundary. Existing read or
-    # decoding failures must still propagate, rather than becoming clean lint.
-    # A RepositoryInputError is different: it is a classified statement about
-    # the repository, so the run continues and reports it as a diagnostic with
-    # the rule left explicitly not evaluated.
+
+def _execute(target: Path, rules: tuple[_Rule, ...]) -> _ExecutionResult:
+    # A bad ignore configuration prevents *every* rule from starting.
     try:
         configuration = load_configuration(target)
-        findings = tuple(check_orb001(target))
     except RepositoryInputError as error:
-        evaluation = _Evaluation(target, (_RuleEvaluation(RULE_ID, None),))
+        skipped = tuple(_RuleEvaluation(rule.rule_id, None) for rule in rules)
+        evaluation = _Evaluation(target, skipped)
         return _ExecutionResult(
             evaluation, _measure(evaluation), (error.diagnostic,)
         )
 
-    # Measurement observes evaluation, so it counts every finding. Ignoring is
-    # an enforcement concern and must not change the Phase 2 counts.
-    evaluation = _Evaluation(target, (_RuleEvaluation(RULE_ID, findings),))
-    results = _apply_ignores(findings, configuration, _today())
+    ci = discover_ci(target)
+    diagnostics = list(ci.diagnostics)
+    evaluated = []
+    for rule in rules:
+        findings = None
+        if not (rule.needs_ci and ci.diagnostics):
+            try:
+                findings = tuple(rule.check(target, ci.routes))
+            except RepositoryInputError as error:
+                # A failed rule has no count. Keep evaluating independent rules.
+                diagnostics.append(error.diagnostic)
+        evaluated.append(_RuleEvaluation(rule.rule_id, findings))
 
+    evaluation = _Evaluation(
+        target, tuple(evaluated), inputs_complete=not ci.diagnostics
+    )
+    # A shared unreadable file can also have been selected by the text check.
+    # Preserve the first occurrence and the original diagnostic order.
     return _ExecutionResult(
         evaluation,
         _measure(evaluation),
-        (),
-        results,
+        tuple(dict.fromkeys(diagnostics)),
+        _apply_ignores(evaluation.findings, configuration, _today()),
         configuration,
     )
+
+
+def _run_repository(repository: Path) -> _ExecutionResult:
+    # ORB-001 reads text independently of the selected YAML documents.
+    rules = (_Rule(RULE_ID, lambda root, _: check_orb001(root), needs_ci=False),)
+    return _execute(repository.resolve(), rules)

@@ -1,13 +1,18 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from orb_lint._execution import _run_repository
-from orb_lint.rules.orb001 import check_orb001
+from orb_lint._ci import read_yaml
+from orb_lint._execution import _Rule, _execute, _run_repository
+from orb_lint.rules.orb001 import RULE_ID, Finding, check_orb001
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "orb001"
+
+
+def _counts(result):
+    return {r.rule_id: r.finding_count for r in result.measurement.value.rules}
 
 
 class ExecutionTests(unittest.TestCase):
@@ -19,7 +24,7 @@ class ExecutionTests(unittest.TestCase):
             "target": target_id,
             "rules": tuple(
                 (rule.rule_id, rule.evaluated, rule.finding_count)
-                for rule in measurement.rules
+                for rule in measurement.rules if rule.rule_id == RULE_ID
             ),
             "lint_outcome": measurement.lint_outcome,
             "measurement_outcome": result.measurement.outcome,
@@ -35,11 +40,11 @@ class ExecutionTests(unittest.TestCase):
                 self.assertEqual(result.measurement.outcome, "succeeded")
                 self.assertEqual(result.measurement.value.target, target.resolve())
                 self.assertEqual(result.measurement.value.lint_outcome, outcome)
-                rules = result.measurement.value.rules
-                self.assertEqual(len(rules), 1)
-                self.assertEqual(rules[0].rule_id, "ORB-001")
-                self.assertTrue(rules[0].evaluated)
-                self.assertEqual(rules[0].finding_count, count)
+                [rule] = [
+                    r for r in result.measurement.value.rules if r.rule_id == RULE_ID
+                ]
+                self.assertTrue(rule.evaluated)
+                self.assertEqual(rule.finding_count, count)
                 self.assertEqual(result.evaluation.findings, tuple(check_orb001(target)))
 
     def test_representative_measurement_baseline(self) -> None:
@@ -129,7 +134,7 @@ class ExecutionTests(unittest.TestCase):
             result = _run_repository(target)
 
         self.assertEqual(result.measurement.outcome, "succeeded")
-        self.assertEqual(result.measurement.value.rules[0].finding_count, 3)
+        self.assertEqual(_counts(result)[RULE_ID], 3)
         self.assertEqual(len(result.evaluation.findings), 3)
         self.assertEqual(result.evaluation.lint_outcome, "violations")
 
@@ -149,8 +154,8 @@ class ExecutionTests(unittest.TestCase):
         self.assertNotEqual(result_a.measurement.value.target, result_b.measurement.value.target)
         self.assertEqual(result_a.measurement.value.target, first.resolve())
         self.assertEqual(result_b.measurement.value.target, second.resolve())
-        self.assertEqual(result_a.measurement.value.rules[0].finding_count, 1)
-        self.assertEqual(result_b.measurement.value.rules[0].finding_count, 0)
+        self.assertEqual(_counts(result_a)[RULE_ID], 1)
+        self.assertEqual(_counts(result_b)[RULE_ID], 0)
 
     def test_execution_calls_rule_once_and_retains_original_diagnostics(self) -> None:
         target = FIXTURES / "fail"
@@ -180,6 +185,99 @@ class ExecutionTests(unittest.TestCase):
                     _run_repository(FIXTURES / "pass")
         self.assertIs(caught.exception, failure)
         measure.assert_not_called()
+
+
+class IndependentRuleTests(unittest.TestCase):
+    """Synthetic callbacks exercise the same boundary as the production rules."""
+
+    def setUp(self) -> None:
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        (self.root / ".circleci").mkdir()
+        self.entry = self.root / ".circleci/config.yml"
+        self.entry.write_text("context: <publishing-context>\n", encoding="utf-8")
+        self.text = _Rule(RULE_ID, lambda root, _: check_orb001(root), needs_ci=False)
+
+    def test_only_the_failed_rule_loses_its_count_before_and_after_ignore(self) -> None:
+        # Emulate a rule selecting an extra file. This does not identify a pack.
+        source = self.root / "src/jobs/lint.yml"
+        source.parent.mkdir(parents=True)
+        source.write_text("parameters: [\n", encoding="utf-8")
+
+        def check_source(root, routes):
+            read_yaml(root, source)
+            return ()
+
+        many = tuple(Finding("TEST-MANY", "x.yml", i, "test") for i in (1, 2))
+        rules = (
+            _Rule("TEST-SOURCE", check_source),
+            _Rule("TEST-ZERO", lambda root, routes: ()),
+            self.text,
+            _Rule("TEST-MANY", lambda root, routes: many),
+        )
+        before = _execute(self.root, rules)
+        (self.root / ".orb-lint.yml").write_text(
+            "ignore:\n  - rule: ORB-001\n    reason: test\n", encoding="utf-8"
+        )
+        after = _execute(self.root, rules)
+        for result in (before, after):
+            self.assertEqual(
+                _counts(result),
+                {"TEST-SOURCE": None, "TEST-ZERO": 0, RULE_ID: 1, "TEST-MANY": 2},
+            )
+            self.assertEqual(result.evaluation.lint_outcome, "incomplete")
+            self.assertEqual(result.measurement.value.lint_outcome, "incomplete")
+            [diagnostic] = result.diagnostics
+            self.assertEqual(diagnostic.diagnostic_id, "INPUT-003")
+            self.assertEqual(diagnostic.path, "src/jobs/lint.yml")
+        self.assertEqual(before.evaluation, after.evaluation)
+        self.assertEqual(before.measurement, after.measurement)
+        self.assertEqual(before.active_findings, tuple(check_orb001(self.root)) + many)
+        self.assertEqual(after.active_findings, many)
+        self.assertEqual(len(after.ignored_findings), 1)
+
+    def test_shared_syntax_error_blocks_only_dependent_checks(self) -> None:
+        self.entry.write_text("context: <publishing-context>\nx: [", encoding="utf-8")
+        dependent = Mock()
+        rules = (
+            _Rule("TEST-A", dependent),
+            self.text,
+            _Rule("TEST-B", dependent),
+        )
+        result = _execute(self.root, rules)
+        dependent.assert_not_called()
+        self.assertEqual(_counts(result), {"TEST-A": None, RULE_ID: 1, "TEST-B": None})
+        self.assertEqual(result.measurement.value.lint_outcome, "incomplete")
+        [diagnostic] = result.diagnostics
+        self.assertEqual(diagnostic.diagnostic_id, "INPUT-003")
+        self.assertEqual(result.active_findings, tuple(check_orb001(self.root)))
+
+    def test_text_only_input_failure_preserves_the_ci_result(self) -> None:
+        (self.root / ".circleci/other.yml").write_bytes(b"\xff")
+        seen = Mock(return_value=())
+        result = _execute(self.root, (self.text, _Rule("TEST-CI", seen)))
+        seen.assert_called_once()
+        [route] = seen.call_args.args[1]
+        self.assertEqual(route.document.path, ".circleci/config.yml")
+        self.assertEqual(_counts(result), {RULE_ID: None, "TEST-CI": 0})
+        [diagnostic] = result.diagnostics
+        self.assertEqual(diagnostic.diagnostic_id, "INPUT-001")
+        self.assertEqual(diagnostic.path, ".circleci/other.yml")
+        self.assertEqual(result.measurement.value.lint_outcome, "incomplete")
+
+    def test_invalid_checker_configuration_prevents_all_input_discovery(self) -> None:
+        (self.root / ".orb-lint.yml").write_text("ignore: [", encoding="utf-8")
+        with patch("orb_lint._execution.discover_ci") as discover:
+            with patch("orb_lint._execution.check_orb001") as checker:
+                result = _execute(self.root, (self.text, _Rule("TEST-A", Mock())))
+        discover.assert_not_called()
+        checker.assert_not_called()
+        self.assertEqual(_counts(result), {RULE_ID: None, "TEST-A": None})
+        self.assertEqual(result.evaluation.lint_outcome, "incomplete")
+        self.assertEqual(result.results, ())
+        [diagnostic] = result.diagnostics
+        self.assertEqual(diagnostic.diagnostic_id, "INPUT-002")
 
 
 if __name__ == "__main__":

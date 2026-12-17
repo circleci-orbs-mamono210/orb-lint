@@ -19,6 +19,7 @@ __all__ = [
     "EXIT_REPOSITORY",
     "INPUT_CONFIGURATION",
     "INPUT_UNREADABLE",
+    "INPUT_YAML_SYNTAX",
     "OperationalError",
     "OrbLintError",
     "RepositoryInputError",
@@ -45,6 +46,8 @@ INPUT_PREFIX: Final = "INPUT-"
 INPUT_UNREADABLE: Final = "INPUT-001"
 #: ``.orb-lint.yml`` exists but cannot be read, decoded, or validated.
 INPUT_CONFIGURATION: Final = "INPUT-002"
+#: A selected self-check input was read and decoded but has invalid YAML.
+INPUT_YAML_SYNTAX: Final = "INPUT-003"
 
 
 @dataclass(frozen=True)

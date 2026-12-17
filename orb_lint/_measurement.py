@@ -24,6 +24,9 @@ class _Evaluation:
     target: Path
     # Includes every rule expected for this execution, even evaluated-zero rules.
     rules: tuple[_RuleEvaluation, ...]
+    # Shared CI input validation can fail independently of the installed rules.
+    # Never manufacture a rule or a zero count to represent that failure.
+    inputs_complete: bool = True
 
     @property
     def findings(self) -> tuple[Finding, ...]:
@@ -37,7 +40,7 @@ class _Evaluation:
     @property
     def lint_outcome(self) -> _LintOutcome:
         # Determine lint outcome from evaluation, independently of measurement.
-        if any(rule.findings is None for rule in self.rules):
+        if not self.inputs_complete or any(rule.findings is None for rule in self.rules):
             return "incomplete"
         if any(rule.findings for rule in self.rules):
             return "violations"

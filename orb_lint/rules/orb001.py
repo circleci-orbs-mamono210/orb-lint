@@ -4,12 +4,8 @@ from dataclasses import dataclass
 from pathlib import Path
 import re
 
-from orb_lint.failure import (
-    INPUT_UNREADABLE,
-    Diagnostic,
-    RepositoryInputError,
-    Severity,
-)
+from orb_lint._inputs import inside_checkout, read_text, regular_file
+from orb_lint.failure import Severity
 
 RULE_ID = "ORB-001"
 MESSAGE = "publishing context placeholder must be replaced before production use"
@@ -41,19 +37,16 @@ class Finding:
 
 
 def _candidate_files(repository: Path) -> list[Path]:
-    files: set[Path] = set()
-
-    for relative in _CANDIDATE_ROOT_FILES:
-        path = repository / relative
-        if path.is_file():
-            files.add(path)
-
+    files = {repository / relative for relative in _CANDIDATE_ROOT_FILES}
     circleci_dir = repository / ".circleci"
-    if circleci_dir.is_dir():
+    if inside_checkout(repository, circleci_dir) and circleci_dir.is_dir():
         for suffix in ("*.yml", "*.yaml"):
-            files.update(path for path in circleci_dir.rglob(suffix) if path.is_file())
+            files.update(circleci_dir.rglob(suffix))
 
-    return sorted(files)
+    return [
+        path for path in sorted(files)
+        if inside_checkout(repository, path) and regular_file(repository, path)
+    ]
 
 
 def check_orb001(repository: Path) -> list[Finding]:
@@ -61,18 +54,7 @@ def check_orb001(repository: Path) -> list[Finding]:
 
     for path in _candidate_files(repository):
         relative = path.relative_to(repository).as_posix()
-        try:
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as error:
-            # Unusable lint input is the repository's problem, but it is not a
-            # policy violation: report it as INPUT-001, never as ORB-001.
-            raise RepositoryInputError(
-                Diagnostic(
-                    INPUT_UNREADABLE,
-                    relative,
-                    f"lint input could not be read: {error.__class__.__name__}",
-                )
-            ) from error
+        text = read_text(repository, path)
 
         for number, line in enumerate(text.splitlines(), start=1):
             if _PUBLISHING_CONTEXT.search(line):

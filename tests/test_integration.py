@@ -22,7 +22,8 @@ import unittest
 from unittest.mock import patch
 
 from orb_lint._configuration import CONFIGURATION_FILENAME
-from orb_lint._execution import _run_repository
+from orb_lint._execution import _ExecutionResult, _run_repository
+from orb_lint._measurement import _RuleMeasurement
 from orb_lint.cli import main
 from orb_lint.failure import (
     EXIT_OK,
@@ -39,6 +40,11 @@ DEV = ".circleci/test-deploy.yml"
 PROD = ".circleci/config.yml"
 
 FIXTURES = Path(__file__).parent / "fixtures" / "orb001"
+
+
+def _orb001_measurement(result: _ExecutionResult) -> _RuleMeasurement:
+    [rule] = [r for r in result.measurement.value.rules if r.rule_id == RULE_ID]
+    return rule
 
 
 class Run:
@@ -72,8 +78,7 @@ def _text_findings(out: str) -> list[tuple[str, int, str, bool]]:
     return findings
 
 
-def _json_findings(out: str) -> list[tuple[str, int, str, bool]]:
-    document = json.loads(out)
+def _json_findings(document: dict) -> list[tuple[str, int, str, bool]]:
     return [
         (f["path"], f["line"], f["rule"], f["ignored"])
         for f in document["findings"]
@@ -112,10 +117,20 @@ class IntegrationTestCase(unittest.TestCase):
         self.assertEqual(
             text.code, js.code, "exit code differs between text and JSON"
         )
-        if js.code != EXIT_OPERATIONAL:
+        if js.code == EXIT_OPERATIONAL:
+            self.assertEqual(js.out, "")
+        else:
+            repeated = self._invoke(target, "--format", "json")
+            self.assertEqual((repeated.code, repeated.out), (js.code, js.out))
+            document = self.document(js)
+            self.assertEqual(document["schema_version"], 1)
+            self.assertEqual(
+                set(document),
+                {"schema_version", "tool_version", "findings", "diagnostics"},
+            )
             self.assertEqual(
                 sorted(_text_findings(text.out)),
-                sorted(_json_findings(js.out)),
+                sorted(_json_findings(document)),
                 "findings differ between text and JSON",
             )
         return text, js
@@ -189,7 +204,7 @@ class IgnoreIntegrationTests(IntegrationTestCase):
         self.assertEqual(finding["ignore_reason"], "permanent")
         self.assertIsNone(finding["ignore_expires"])
         # Phase 2 boundary: measurement observes evaluation, not enforcement.
-        self.assertEqual(result.measurement.value.rules[0].finding_count, 1)
+        self.assertEqual(_orb001_measurement(result).finding_count, 1)
 
     def test_ignoring_changes_exit_code_but_not_the_finding(self) -> None:
         # The same repository, with and without the ignore. The finding itself
@@ -277,37 +292,50 @@ class IgnoreIntegrationTests(IntegrationTestCase):
 
 
 class RepositoryFailureTests(IntegrationTestCase):
+    def check_failure(self, target: Path, path: str, identity: str) -> dict:
+        text, js = self.both(target)
+        self.assertEqual(js.code, EXIT_REPOSITORY)
+        self.assertNotIn("orb-lint: OK", text.out)
+        self.assertIn(f"{path}: {identity}:", text.err)
+        self.assertEqual(js.err, text.err)
+        document = self.document(js)
+        [diagnostic] = document["diagnostics"]
+        self.assertEqual(set(diagnostic), {"diagnostic", "path", "message"})
+        self.assertEqual(diagnostic["diagnostic"], identity)
+        self.assertEqual(diagnostic["path"], path)
+        return document
+
     def test_invalid_configuration_is_a_repository_failure(self) -> None:
         with TemporaryDirectory() as directory:
             target = self.repository(
                 directory, files=(PROD,), configuration="ignore: [\n"
             )
-            text, js = self.both(target)
+            document = self.check_failure(
+                target, CONFIGURATION_FILENAME, INPUT_CONFIGURATION
+            )
+            result = _run_repository(target)
 
-        self.assertEqual(text.code, EXIT_REPOSITORY)
-        # Not a clean lint, and not converted into a rule finding.
-        self.assertNotIn("orb-lint: OK", text.out)
-        self.assertIn(INPUT_CONFIGURATION, text.err)
-        document = self.document(js)
         self.assertEqual(document["findings"], [])
-        [diagnostic] = document["diagnostics"]
-        self.assertEqual(diagnostic["diagnostic"], INPUT_CONFIGURATION)
-        self.assertEqual(diagnostic["path"], CONFIGURATION_FILENAME)
+        self.assertIsNone(_orb001_measurement(result).finding_count)
+        for rule in result.measurement.value.rules:
+            self.assertFalse(rule.evaluated)
+
+    def test_unreadable_lint_input_is_a_repository_failure(self) -> None:
+        with TemporaryDirectory() as directory:
+            target = self.repository(directory, files=(PROD,))
+            # This must fail even under a privileged test runner.
+            with patch.object(Path, "open", side_effect=PermissionError):
+                document = self.check_failure(target, PROD, INPUT_UNREADABLE)
+        self.assertEqual(document["findings"], [])
 
     def test_undecodable_lint_input_is_a_repository_failure(self) -> None:
         with TemporaryDirectory() as directory:
             target = Path(directory)
             (target / ".circleci").mkdir()
             (target / PROD).write_bytes(b"\xff\xfe\x00bad")
-            text, js = self.both(target)
+            document = self.check_failure(target, PROD, INPUT_UNREADABLE)
 
-        self.assertEqual(text.code, EXIT_REPOSITORY)
-        self.assertIn(INPUT_UNREADABLE, text.err)
-        document = self.document(js)
         self.assertEqual(document["findings"], [])
-        self.assertEqual(
-            document["diagnostics"][0]["diagnostic"], INPUT_UNREADABLE
-        )
 
     def test_a_rule_is_not_evaluated_when_input_fails(self) -> None:
         # Phase 2 distinction preserved end to end: an input failure leaves the
@@ -318,10 +346,53 @@ class RepositoryFailureTests(IntegrationTestCase):
             (target / PROD).write_bytes(b"\xff\xfe\x00bad")
             result = _run_repository(target)
 
-        [rule] = result.measurement.value.rules
-        self.assertEqual(rule.rule_id, RULE_ID)
+        rule = _orb001_measurement(result)
         self.assertFalse(rule.evaluated)
         self.assertIsNone(rule.finding_count)
+
+    def test_yaml_syntax_error_preserves_orb001_even_if_ignored(self) -> None:
+        configuration = f"ignore:\n  - rule: {RULE_ID}\n    reason: test\n"
+        for ignored in (False, True):
+            with self.subTest(ignored=ignored), TemporaryDirectory() as directory:
+                target = self.repository(
+                    directory,
+                    files=(PROD,),
+                    configuration=configuration if ignored else None,
+                )
+                (target / PROD).write_text(
+                    PLACEHOLDER + "workflows: [\n", encoding="utf-8"
+                )
+                document = self.check_failure(target, PROD, "INPUT-003")
+                [finding] = document["findings"]
+                self.assertEqual((finding["rule"], finding["line"]), (RULE_ID, 1))
+                self.assertEqual(finding["path"], PROD)
+                self.assertEqual(finding["ignored"], ignored)
+                result = _run_repository(target)
+                self.assertEqual(_orb001_measurement(result).finding_count, 1)
+                self.assertEqual(result.evaluation.lint_outcome, "incomplete")
+                self.assertEqual(
+                    result.measurement.value.lint_outcome, "incomplete"
+                )
+
+    def test_selected_continuation_syntax_error_alone_fails(self) -> None:
+        with TemporaryDirectory() as directory:
+            target = self.repository(directory, files=(PROD,))
+            (target / PROD).write_text(
+                "orbs:\n  tools: circleci/orb-tools@12.5.0\n"
+                "workflows:\n  build:\n    jobs:\n"
+                "      - tools/continue:\n"
+                "          inject_orb: false\n"
+                "          config_path: next.yml\n",
+                encoding="utf-8",
+            )
+            # A disabled injection still selects the configured CI file.
+            for path in ("next.yml", DEV):
+                (target / path).write_text("workflows: [\n", encoding="utf-8")
+            document = self.check_failure(target, "next.yml", "INPUT-003")
+            self.assertEqual(document["findings"], [])
+            result = _run_repository(target)
+            self.assertEqual(_orb001_measurement(result).finding_count, 0)
+            self.assertEqual(result.evaluation.lint_outcome, "incomplete")
 
 
 class OperationalFailureTests(IntegrationTestCase):
@@ -397,8 +468,8 @@ class Phase2RegressionTests(IntegrationTestCase):
             first = _run_repository(self.repository(one, files=(PROD,)))
             second = _run_repository(self.repository(two))
 
-        self.assertEqual(first.measurement.value.rules[0].finding_count, 1)
-        self.assertEqual(second.measurement.value.rules[0].finding_count, 0)
+        self.assertEqual(_orb001_measurement(first).finding_count, 1)
+        self.assertEqual(_orb001_measurement(second).finding_count, 0)
         self.assertNotEqual(
             first.measurement.value.target, second.measurement.value.target
         )
