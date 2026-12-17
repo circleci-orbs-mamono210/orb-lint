@@ -70,3 +70,17 @@ Leaving a gap in the numbering costs nothing.
   assigned; how that ID is chosen is left to that Phase.
 - The Phase 3-3 JSON schema and the Phase 7 stable contract can rely on
   `ORB-xxx` as a durable key without a second identifier.
+
+## 2026-12-17 — Example-only IDs (Redmine #5634)
+
+Keep `ORB-003` and `ORB-017` exclusively for examples. Never assign either
+to a rule. Both appeared in published ignore examples. Neither has ever
+identified an implemented rule. A copied entry can match a future rule because
+the [configuration contract](../configuration-contract.md#rule-identity)
+accepts IDs that the installed checker does not implement.
+
+This restriction changes neither configuration parsing nor the scope of an
+ignore. An example grants no repository an exemption. A number appearing in
+a test or a hypothetical illustration does not by itself reserve that number.
+[ADR-011](0011-self-checks-and-input-diagnostics.md#id-allocation) records the
+Phase 4 decisions and the evidence for distinguishing these cases.
