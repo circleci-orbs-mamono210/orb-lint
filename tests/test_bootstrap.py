@@ -44,47 +44,81 @@ class BootstrapContractTests(unittest.TestCase):
         self.assertEqual(usage["orbs"]["orb-lint"], f"orbss/orb-lint@{__version__}")
         self.assertIn("orb-lint/lint", usage["workflows"]["lint-orb"]["jobs"])
 
-    def test_test_deploy_uses_current_commit_for_dev_orb_and_cli(self) -> None:
-        config = (ROOT / ".circleci" / "test-deploy.yml").read_text(
-            encoding="utf-8"
+    def test_setup_injects_the_pack_after_all_four_checks(self) -> None:
+        setup = yaml.safe_load(
+            (ROOT / ".circleci/config.yml").read_text(encoding="utf-8")
         )
+        self.assertIs(setup["setup"], True)
+        self.assertEqual(setup["orbs"]["orb-tools"], "circleci/orb-tools@12.5.0")
+        calls = setup["workflows"]["phase-1-2"]["jobs"]
+        checks = [
+            "python-tests",
+            "orb-tools/lint",
+            "orb-tools/review",
+            "orb-tools/pack",
+        ]
+        self.assertEqual(len(calls), len(checks) + 1)
+        jobs = {name: args for job in calls for name, args in job.items()}
+        self.assertCountEqual(jobs, checks + ["orb-tools/continue"])
+        for args in jobs.values():
+            self.assertNotIn("context", args)
+        self.assertEqual(jobs["orb-tools/review"]["exclude"], "RC006")
+        pack, continuation = jobs["orb-tools/pack"], jobs["orb-tools/continue"]
+        self.assertCountEqual(continuation["requires"], checks)
+        self.assertEqual(
+            pack["executor"], {"name": "orb-tools/default", "tag": "0.1.38646"}
+        )
+        self.assertEqual(pack["executor"], continuation["executor"])
+        self.assertEqual(pack.get("source_dir", "src"), "src")
+        self.assertIs(pack.get("persist_to_workspace", True), True)
+        self.assertIs(continuation.get("attach_workspace", True), True)
+        self.assertIs(continuation.get("inject_orb", True), True)
+        self.assertEqual(continuation["orb_name"], "orb-lint")
+        self.assertEqual(continuation["config_path"], ".circleci/test-deploy.yml")
+        self.assertEqual(continuation["pipeline_number"], "<< pipeline.number >>")
+        self.assertEqual(continuation["vcs_type"], "<< pipeline.project.type >>")
+        for job in (pack, continuation):
+            self.assertEqual(job.get("orb_file_name", "orb.yml"), "orb.yml")
+        self.assertEqual(continuation.get("orb_dir", "dist"), "dist")
+        reference, record, retain = continuation["post-steps"]
+        archive = reference["attach_workspace"]["at"] + "/orb_source.tar.gz"
+        self.assertEqual(
+            record["run"]["command"], f"bash .circleci/record-candidate.sh {archive}"
+        )
+        self.assertEqual(
+            record["run"]["environment"]["CANDIDATE_SHA"], "<< pipeline.git.revision >>"
+        )
+        self.assertEqual(retain["store_artifacts"]["path"], "candidate")
+        self.assertTrue((ROOT / ".circleci/record-candidate.sh").is_file())
 
-        self.assertIn(
-            "orb-lint: orbss/orb-lint@dev:<<pipeline.git.revision>>",
-            config,
-        )
-        self.assertIn(
-            "name: bootstrap-current-cli",
-            config,
-        )
-        self.assertIn(
-            "checker_ref: << pipeline.git.revision >>",
-            config,
-        )
+    def test_injected_jobs_use_the_expected_cli_refs(self) -> None:
+        path = ROOT / ".circleci/test-deploy.yml"
+        config = yaml.safe_load(path.read_text(encoding="utf-8"))
+        self.assertEqual(config["orbs"], {"orb-lint": {}})
+        calls = config["workflows"]["test-deploy"]["jobs"]
+        self.assertEqual(len(calls), 3)
+        jobs = {}
+        for call in calls:
+            self.assertEqual(list(call), ["orb-lint/lint"])
+            args = call["orb-lint/lint"]
+            jobs[args["name"]] = args
 
-    def test_test_deploy_has_orb001_expected_failure_e2e(self) -> None:
-        config = (ROOT / ".circleci" / "test-deploy.yml").read_text(
-            encoding="utf-8"
-        )
-
-        self.assertIn("name: e2e-orb001-expected-failure", config)
+        normal = jobs["bootstrap-current-cli"]
+        violation = jobs["e2e-orb001-expected-failure"]
+        invalid = jobs["e2e-invalid-checker-ref"]
+        for job in (normal, violation):
+            self.assertEqual(job["checker_ref"], "<< pipeline.git.revision >>")
+            self.assertIn("direct_url.json", job["post-steps"][0]["run"]["command"])
+        self.assertNotIn("pre-steps", normal)
+        command = violation["pre-steps"][0]["run"]["command"]
+        self.assertIn('ORB_LINT_TARGET_PATH="tests/fixtures/orb001/fail"', command)
+        self.assertIn('ORB_LINT_EXPECTED_EXIT_CODE="1"', command)
+        self.assertNotIn("ORB_LINT_EXPECT_INSTALL_FAILURE", command)
+        self.assertEqual(invalid["checker_ref"], "0" * 40)
         self.assertIn(
-            'ORB_LINT_TARGET_PATH="tests/fixtures/orb001/fail"',
-            config,
+            'ORB_LINT_EXPECT_INSTALL_FAILURE="1"',
+            invalid["pre-steps"][0]["run"]["command"],
         )
-        self.assertIn('ORB_LINT_EXPECTED_EXIT_CODE="1"', config)
-
-    def test_test_deploy_has_invalid_checker_ref_e2e(self) -> None:
-        config = (ROOT / ".circleci" / "test-deploy.yml").read_text(
-            encoding="utf-8"
-        )
-
-        self.assertIn("name: e2e-invalid-checker-ref", config)
-        self.assertIn(
-            'checker_ref: "0000000000000000000000000000000000000000"',
-            config,
-        )
-        self.assertIn('ORB_LINT_EXPECT_INSTALL_FAILURE="1"', config)
 
     def test_install_script_uses_exact_requested_ref(self) -> None:
         result, captured = self._run_install(

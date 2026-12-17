@@ -1,7 +1,7 @@
 version: 2.1
 
 orbs:
-  orb-lint: orbss/orb-lint@dev:<<pipeline.git.revision>>
+  orb-lint: {}
 
 workflows:
   test-deploy:
@@ -9,6 +9,21 @@ workflows:
       - orb-lint/lint:
           name: bootstrap-current-cli
           checker_ref: << pipeline.git.revision >>
+          post-steps: &verify-cli
+            - run:
+                name: Check the installed CLI commit against the pipeline revision
+                command: |
+                  python -c '
+                  from importlib.metadata import distribution
+                  import json, os
+
+                  info = json.loads(distribution("orb-lint").read_text("direct_url.json"))
+                  vcs = info["vcs_info"]
+                  requested, installed = vcs["requested_revision"], vcs["commit_id"]
+                  print(f"requested_revision={requested} installed_commit={installed}")
+                  if not requested == installed == os.environ["CIRCLE_SHA1"]:
+                      raise SystemExit("CLI revision differs from the candidate")
+                  '
 
       - orb-lint/lint:
           name: e2e-orb001-expected-failure
@@ -19,6 +34,7 @@ workflows:
                 command: |
                   echo 'export ORB_LINT_TARGET_PATH="tests/fixtures/orb001/fail"' >> "$BASH_ENV"
                   echo 'export ORB_LINT_EXPECTED_EXIT_CODE="1"' >> "$BASH_ENV"
+          post-steps: *verify-cli
 
       - orb-lint/lint:
           name: e2e-invalid-checker-ref

@@ -2,7 +2,7 @@ version: 2.1
 setup: true
 
 orbs:
-  orb-tools: circleci/orb-tools@11.1
+  orb-tools: circleci/orb-tools@12.5.0
 
 filters: &filters
   tags:
@@ -32,25 +32,38 @@ workflows:
       - orb-tools/lint:
           filters: *filters
       - orb-tools/review:
+          orb_name: orb-lint
           exclude: RC006
           filters: *filters
       - orb-tools/pack:
+          # Keep the packer used for the byte comparison in ADR-010.
+          executor: &orb-cli
+            name: orb-tools/default
+            tag: "0.1.38646"
           filters: *filters
-      - orb-tools/publish:
-          orb-name: orbss/orb-lint
-          vcs-type: << pipeline.project.type >>
-          pub-type: dev
-          enable-pr-comment: false
-          context: CIRCLECI_ORBS
+      - orb-tools/continue:
+          executor: *orb-cli
+          pipeline_number: << pipeline.number >>
+          vcs_type: << pipeline.project.type >>
+          orb_name: orb-lint
+          config_path: .circleci/test-deploy.yml
           requires:
             - python-tests
             - orb-tools/lint
             - orb-tools/review
             - orb-tools/pack
           filters: *filters
-      - orb-tools/continue:
-          pipeline-number: << pipeline.number >>
-          vcs-type: << pipeline.project.type >>
-          requires:
-            - orb-tools/publish
-          filters: *filters
+          post-steps:
+            # The standard extraction removed its tarball. Reattach a separate
+            # reference for comparison without replacing the injection input.
+            - attach_workspace:
+                at: /tmp/pack-reference
+            - run:
+                name: Verify and retain the exact injected Orb
+                environment:
+                  CANDIDATE_SHA: << pipeline.git.revision >>
+                  PIPELINE_NUMBER: << pipeline.number >>
+                command: bash .circleci/record-candidate.sh /tmp/pack-reference/orb_source.tar.gz
+            - store_artifacts:
+                path: candidate
+                destination: candidate
