@@ -24,6 +24,7 @@ from orb_lint.failure import Diagnostic, RepositoryInputError, Severity
 from orb_lint.rules import Finding
 from orb_lint.rules.orb001 import RULE_ID as ORB001_ID, check_orb001
 from orb_lint.rules.orb002 import RULE_ID as ORB002_ID, check_orb002
+from orb_lint.rules.orb004 import RULE_ID as ORB004_ID, check_orb004
 
 
 @dataclass(frozen=True)
@@ -133,5 +134,6 @@ def _run_repository(repository: Path) -> _ExecutionResult:
     rules = (
         _Rule(ORB001_ID, lambda root, _: check_orb001(root), needs_ci=False),
         _Rule(ORB002_ID, lambda _, routes: check_orb002(routes)),
+        _Rule(ORB004_ID, check_orb004),
     )
     return _execute(repository.resolve(), rules)

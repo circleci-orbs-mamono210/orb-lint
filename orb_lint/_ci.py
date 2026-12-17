@@ -20,6 +20,7 @@ from orb_lint.failure import Diagnostic, INPUT_YAML_SYNTAX, RepositoryInputError
 _ENTRY_PATHS = (".circleci/config.yml", ".circleci/config.yaml")
 _DEFAULT_CONTINUATION = ".circleci/test-deploy.yml"
 _ORB_TOOLS_V12 = re.compile(r"circleci/orb-tools@12(?:\.[0-9]+){0,2}")
+ORB_LINT_PREFIX = "orbss/orb-lint@"
 
 
 class _SourceLoader(yaml.SafeLoader):
@@ -60,8 +61,8 @@ class Route:
 
     def registry_entries(self) -> Iterator[tuple[ScalarNode, ScalarNode]]:
         """Yield original keys and refs, except the key replaced on this route."""
-        orbs = _fields(self.document.root).get("orbs")
-        for key, ref in _entries(orbs).values():
+        orbs = fields(self.document.root).get("orbs")
+        for key, ref in entries(orbs).values():
             if key.value != self.injected_key and isinstance(ref, ScalarNode):
                 yield key, ref
 
@@ -108,7 +109,7 @@ def read_yaml(repository: Path, path: Path) -> Document | None:
     return Document(relative, documents[0])
 
 
-def _entries(
+def entries(
     node: Node | None, seen: set[Node] | None = None
 ) -> dict[str, tuple[ScalarNode, Node | None]]:
     """Resolve YAML merges without losing key lines or defaulting duplicate keys."""
@@ -118,26 +119,26 @@ def _entries(
         return {}
     seen.add(node)
 
-    entries = {}
+    pairs = {}
     merges = []
     for key, value in node.value:
         if key.tag == "tag:yaml.org,2002:merge":
             merges.extend(value.value if isinstance(value, SequenceNode) else [value])
         elif isinstance(key, ScalarNode):
-            entries[key.value] = (key, None if key.value in entries else value)
+            pairs[key.value] = (key, None if key.value in pairs else value)
 
     # Explicit fields win. Earlier merge sources precede later ones.
     for source in merges:
-        for name, pair in _entries(source, seen).items():
-            entries.setdefault(name, pair)
-    return entries
+        for name, pair in entries(source, seen).items():
+            pairs.setdefault(name, pair)
+    return pairs
 
 
-def _fields(node: Node | None) -> dict[str, Node | None]:
-    return {name: value for name, (_, value) in _entries(node).items()}
+def fields(node: Node | None) -> dict[str, Node | None]:
+    return {name: value for name, (_, value) in entries(node).items()}
 
 
-def _literal(node: Node | None) -> str | None:
+def literal(node: Node | None) -> str | None:
     if not isinstance(node, ScalarNode) or node.tag != "tag:yaml.org,2002:str":
         return None
     value = node.value
@@ -146,40 +147,66 @@ def _literal(node: Node | None) -> str | None:
     return value
 
 
-def _continuations(setup: Document) -> Iterator[tuple[str, str | None, Continuation]]:
-    fields = _fields(setup.root)
-    calls = {
-        f"{alias.value}/continue"
-        for alias, ref in _entries(fields.get("orbs")).values()
-        if _literal(alias) and _ORB_TOOLS_V12.fullmatch(_literal(ref) or "")
+def tool_jobs(setup: Document, job: str) -> set[str]:
+    return {
+        f"{alias.value}/{job}"
+        for alias, ref in entries(fields(setup.root).get("orbs")).values()
+        if literal(alias) and _ORB_TOOLS_V12.fullmatch(literal(ref) or "")
     }
-    for workflow in _fields(fields.get("workflows")).values():
-        if not isinstance(workflow, MappingNode):
+
+
+def enabled(options: dict[str, Node | None], name: str) -> bool | None:
+    """Read a default-on Orb Tools flag, preserving an unknown value."""
+    if name not in options:
+        return True
+    flag = options.get(name)
+    if isinstance(flag, ScalarNode) and flag.tag == "tag:yaml.org,2002:bool":
+        return {"true": True, "false": False}.get(flag.value.lower())
+    return None
+
+
+def workflows(document: Document) -> Iterator[MappingNode]:
+    section = fields(document.root).get("workflows")
+    for workflow in fields(section).values():
+        if isinstance(workflow, MappingNode):
+            yield workflow
+
+
+def workflow_jobs(workflow: MappingNode) -> Iterator[tuple[str, MappingNode | None]]:
+    """Yield invocation keys and arguments, including jobs with no arguments."""
+    jobs = fields(workflow).get("jobs")
+    if not isinstance(jobs, SequenceNode):
+        return
+    for job in jobs.value:
+        if isinstance(job, ScalarNode):
+            yield job.value, None
             continue
-        jobs = _fields(workflow).get("jobs")
-        if not isinstance(jobs, SequenceNode):
+        call = fields(job)
+        if len(call) != 1:
             continue
-        for job in jobs.value:
-            call = _fields(job)
-            if len(call) != 1:
-                continue
-            name, args = next(iter(call.items()))
+        name, args = next(iter(call.items()))
+        if isinstance(args, MappingNode):
+            yield name, args
+        elif isinstance(args, ScalarNode) and args.tag == "tag:yaml.org,2002:null":
+            yield name, None
+
+
+def _continuations(setup: Document) -> Iterator[tuple[str, str | None, Continuation]]:
+    calls = tool_jobs(setup, "continue")
+    for workflow in workflows(setup):
+        for name, args in workflow_jobs(workflow):
             if name not in calls or not isinstance(args, MappingNode):
                 continue
-            options = _fields(args)
+            options = fields(args)
             path = _DEFAULT_CONTINUATION
             if "config_path" in options:
-                path = _literal(options["config_path"])
+                path = literal(options["config_path"])
                 if path is None:
                     continue
 
-            flag = options.get("inject_orb")
-            enabled = "inject_orb" not in options or (
-                isinstance(flag, ScalarNode)
-                and flag.tag == "tag:yaml.org,2002:bool"
-                and flag.value.lower() == "true"
-            )
-            key = _literal(options.get("orb_name")) if enabled else None
+            key = None
+            if enabled(options, "inject_orb"):
+                key = literal(options.get("orb_name"))
             yield path, key, Continuation(setup, workflow, args)
 
 

@@ -3,13 +3,12 @@
 from collections.abc import Iterable, Iterator
 import re
 
-from orb_lint._ci import Route
+from orb_lint._ci import ORB_LINT_PREFIX, Route
 from orb_lint.failure import Severity
 from orb_lint.rules import Finding
 
 RULE_ID = "ORB-002"
 SEVERITY: Severity = "warning"
-_PREFIX = "orbss/orb-lint@"
 _PIN = re.compile(r"[0-9]+[.][0-9]+[.][0-9]+")
 
 
@@ -18,9 +17,9 @@ def check_orb002(routes: Iterable[Route]) -> Iterator[Finding]:
     for route in routes:
         path = route.document.path
         for key, ref in route.registry_entries():
-            if not ref.value.startswith(_PREFIX):
+            if not ref.value.startswith(ORB_LINT_PREFIX):
                 continue
-            if _PIN.fullmatch(ref.value[len(_PREFIX):]):
+            if _PIN.fullmatch(ref.value[len(ORB_LINT_PREFIX):]):
                 continue
 
             # Deduplicate after per-route injection. Two keys in a flow

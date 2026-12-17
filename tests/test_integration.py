@@ -247,6 +247,53 @@ class IgnoreIntegrationTests(IntegrationTestCase):
                 self.assertEqual(_measurement(result, RULE_ID).finding_count, 0)
                 self.assertEqual(_measurement(result, "ORB-002").finding_count, 2)
 
+    def test_orb004_ignore_matches_only_the_exact_path_of_identical_calls(self) -> None:
+        config = """\
+orbs:
+  tools: circleci/orb-tools@12.5.0
+  policy: orbss/orb-lint@1.2.3
+workflows:
+  verify:
+    jobs:
+      - tools/continue: {inject_orb: false}
+      - policy/lint:
+          checker_ref: v1.2.3
+"""
+        for path in (None, DEV, ".circleci/test-deploy.yaml"):
+            with self.subTest(path=path), TemporaryDirectory() as directory:
+                target = self.repository(directory, files=(PROD, DEV))
+                for name in (PROD, DEV):
+                    (target / name).write_text(config, encoding="utf-8")
+                if path is not None:
+                    (target / CONFIGURATION_FILENAME).write_text(
+                        "ignore:\n  - rule: ORB-004\n"
+                        f"    path: {path}\n    reason: test only\n",
+                        encoding="utf-8",
+                    )
+
+                text, js = self.both(target)
+                self.assertEqual(text.code, EXIT_OK)
+                self.assertEqual((text.err, js.err), ("", ""))
+                document = self.document(js)
+                self.assertEqual(document["diagnostics"], [])
+                self.assertCountEqual(
+                    _json_findings(document),
+                    [(PROD, 9, "ORB-004", False), (DEV, 9, "ORB-004", path == DEV)],
+                )
+                for finding in document["findings"]:
+                    self.assertEqual(finding["severity"], "warning")
+
+                result = _run_repository(target)
+                self.assertEqual(_measurement(result, "ORB-004").finding_count, 2)
+                self.assertCountEqual(
+                    [f.path for f in result.active_findings],
+                    [PROD] if path == DEV else [PROD, DEV],
+                )
+                self.assertEqual(
+                    [r.finding.path for r in result.ignored_findings],
+                    [DEV] if path == DEV else [],
+                )
+
     def test_ignoring_changes_exit_code_but_not_the_finding(self) -> None:
         # The same repository, with and without the ignore. The finding itself
         # is identical; only enforcement differs.
@@ -411,6 +458,7 @@ class RepositoryFailureTests(IntegrationTestCase):
                 result = _run_repository(target)
                 self.assertEqual(_measurement(result, RULE_ID).finding_count, 1)
                 self.assertIsNone(_measurement(result, "ORB-002").finding_count)
+                self.assertIsNone(_measurement(result, "ORB-004").finding_count)
                 self.assertEqual(result.evaluation.lint_outcome, "incomplete")
                 self.assertEqual(
                     result.measurement.value.lint_outcome, "incomplete"
