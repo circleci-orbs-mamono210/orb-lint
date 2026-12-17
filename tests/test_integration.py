@@ -17,6 +17,7 @@ from datetime import date
 from io import StringIO
 import json
 from pathlib import Path
+from shutil import copyfile
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -31,6 +32,7 @@ from orb_lint.failure import (
     EXIT_REPOSITORY,
     INPUT_CONFIGURATION,
     INPUT_UNREADABLE,
+    INPUT_YAML_SYNTAX,
 )
 from orb_lint.rules.orb001 import MESSAGE, RULE_ID, Finding
 
@@ -38,6 +40,8 @@ from orb_lint.rules.orb001 import MESSAGE, RULE_ID, Finding
 PLACEHOLDER = "context: <publishing-context>\n"
 DEV = ".circleci/test-deploy.yml"
 PROD = ".circleci/config.yml"
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+SELF_CHECK_INPUTS = (PROD, DEV, "src/@orb.yml", "src/jobs/lint.yml")
 
 FIXTURES = Path(__file__).parent / "fixtures" / "orb001"
 
@@ -86,6 +90,15 @@ def _json_findings(document: dict) -> list[tuple[str, int, str, bool]]:
 
 
 class IntegrationTestCase(unittest.TestCase):
+    def self_check_copy(self, directory: str) -> Path:
+        """Copy this checkout's injection inputs without its ignore policy."""
+        target = Path(directory).resolve()
+        for relative in SELF_CHECK_INPUTS:
+            path = target / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            copyfile(PROJECT_ROOT / relative, path)
+        return target
+
     def repository(self, directory: str, *, files=(), configuration=None) -> Path:
         target = Path(directory)
         for relative in files:
@@ -379,6 +392,120 @@ workflows:
         self.assertEqual(restored["severity"], "error")
 
 
+class PublisherSelfCheckTests(IntegrationTestCase):
+    """Exercise the actual Orb Tools handoff before applying the exception."""
+
+    def setUp(self) -> None:
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.target = self.self_check_copy(temp.name)
+        self.config = self.target / CONFIGURATION_FILENAME
+        self.exception = (PROJECT_ROOT / CONFIGURATION_FILENAME).read_bytes()
+
+    def calls(self, path: str) -> list[tuple[str, int, str]]:
+        lines = (self.target / path).read_text(encoding="utf-8").splitlines()
+        calls = [
+            (path, number, "ORB-004")
+            for number, line in enumerate(lines, 1)
+            if line.lstrip().startswith("checker_ref:")
+        ]
+        self.assertTrue(calls)
+        return calls
+
+    def assert_warnings(self, active=(), ignored=()) -> None:
+        text, js = self.both(self.target)
+        self.assertEqual((text.code, text.err, js.err), (EXIT_OK, "", ""))
+        document = self.document(js)
+        self.assertEqual(document["diagnostics"], [])
+        self.assertCountEqual(
+            _json_findings(document),
+            [(*key, False) for key in active] + [(*key, True) for key in ignored],
+        )
+        for finding in document["findings"]:
+            self.assertEqual(finding["severity"], "warning")
+
+        result = _run_repository(self.target)
+        for rule in ("ORB-002", "ORB-004"):
+            count = sum(key[2] == rule for key in (*active, *ignored))
+            self.assertEqual(_measurement(result, rule).finding_count, count)
+        self.assertCountEqual(
+            [(f.path, f.line, f.rule_id) for f in result.active_findings], active
+        )
+        self.assertCountEqual(
+            [
+                (r.finding.path, r.finding.line, r.finding.rule_id)
+                for r in result.ignored_findings
+            ],
+            ignored,
+        )
+
+    def test_only_the_development_calls_are_ignored(self) -> None:
+        calls = self.calls(DEV)
+        self.assert_warnings(active=calls)
+        self.config.write_bytes(self.exception)
+        self.assert_warnings(ignored=calls)
+        [entry] = _run_repository(self.target).configuration.ignores
+        self.assertEqual((entry.rule_id, entry.path), ("ORB-004", DEV))
+        self.assertTrue(entry.reason.strip())
+
+        setup = self.target / PROD
+        content = setup.read_text(encoding="utf-8").replace(
+            "orbs:\n", "orbs:\n  stable: orbss/orb-lint@0.3.0\n", 1
+        )
+        setup.write_text(
+            content + "\n  production-probe:\n    jobs:\n      - stable/lint:\n"
+            "          checker_ref: << pipeline.git.revision >>\n",
+            encoding="utf-8",
+        )
+        self.assert_warnings(active=self.calls(PROD), ignored=calls)
+
+    def test_rules_keep_independent_counts_in_the_injection_target(self) -> None:
+        dev = self.target / DEV
+        original = dev.read_text(encoding="utf-8")
+        # A floating value at the replaced key must not produce a third pin warning.
+        content = original.replace(
+            "  orb-lint: {}",
+            "  orb-lint: orbss/orb-lint@1\n"
+            "  floating: orbss/orb-lint@1\n"
+            "  dynamic: orbss/orb-lint@<< pipeline.parameters.orb_version >>",
+        )
+        content += (
+            "\nparameters:\n  orb_version:\n    type: string\n    default: 0.3.0\n"
+        )
+        dev.write_text(content, encoding="utf-8")
+        pins = [
+            (DEV, number, "ORB-002")
+            for number, line in enumerate(content.splitlines(), 1)
+            if line.startswith(("  floating:", "  dynamic:"))
+        ]
+        self.assertEqual(len(pins), 2)
+        calls = self.calls(DEV)
+        self.assert_warnings(active=pins + calls)
+        self.config.write_bytes(self.exception)
+        self.assert_warnings(active=pins, ignored=calls)
+        self.config.write_text(
+            f"ignore:\n  - rule: ORB-002\n    path: {DEV}\n    reason: test only\n",
+            encoding="utf-8",
+        )
+        self.assert_warnings(active=calls, ignored=pins)
+
+    def test_both_workspace_steps_are_needed_for_the_injected_calls(self) -> None:
+        setup = self.target / PROD
+        original = setup.read_text(encoding="utf-8")
+        self.assert_warnings(active=self.calls(DEV))
+        for job, option in (
+            ("pack", "persist_to_workspace"),
+            ("continue", "attach_workspace"),
+        ):
+            with self.subTest(disabled=option):
+                key = f"      - orb-tools/{job}:\n"
+                setup.write_text(
+                    original.replace(key, key + f"          {option}: false\n", 1),
+                    encoding="utf-8",
+                )
+                self.assert_warnings()
+
+
 class RepositoryFailureTests(IntegrationTestCase):
     def check_failure(self, target: Path, path: str, identity: str) -> dict:
         text, js = self.both(target)
@@ -392,6 +519,50 @@ class RepositoryFailureTests(IntegrationTestCase):
         self.assertEqual(diagnostic["diagnostic"], identity)
         self.assertEqual(diagnostic["path"], path)
         return document
+
+    def check_incomplete_input(
+        self, target: Path, name: str, diagnostic: str, counts: tuple[int | None, ...]
+    ) -> None:
+        expected = INPUT_CONFIGURATION if name == CONFIGURATION_FILENAME else diagnostic
+        document = self.check_failure(target, name, expected)
+        self.assertEqual(document["findings"], [])
+        result = _run_repository(target)
+        self.assertEqual(result.measurement.value.lint_outcome, "incomplete")
+        for rule, count in zip(("ORB-001", "ORB-002", "ORB-004"), counts, strict=True):
+            measured = _measurement(result, rule)
+            self.assertEqual(measured.evaluated, count is not None)
+            self.assertEqual(measured.finding_count, count)
+
+    def test_self_check_input_failures_preserve_independent_counts(self) -> None:
+        # ORB-001 reads both CI files and @orb.yml as text, ORB-002 needs
+        # only the CI documents, and ORB-004 needs the matched source too.
+        for name, unreadable, syntax in (
+            (PROD, (None, None, None), (0, None, None)),
+            (DEV, (None, None, None), (0, None, None)),
+            ("src/@orb.yml", (None, 0, None), (0, 0, None)),
+            ("src/jobs/lint.yml", (0, 0, None), (0, 0, None)),
+            (CONFIGURATION_FILENAME, (None, None, None), (None, None, None)),
+        ):
+            with self.subTest(path=name), TemporaryDirectory() as directory:
+                target = self.self_check_copy(directory)
+                path = target / name
+                if name == CONFIGURATION_FILENAME:
+                    path.touch()
+
+                # Deny only the selected path, even for privileged test runners.
+                read_text = Path.read_text
+
+                def read_other_files(file, *args, **kwargs):
+                    if file == path:
+                        raise PermissionError
+                    return read_text(file, *args, **kwargs)
+
+                with patch.object(Path, "read_text", read_other_files):
+                    self.check_incomplete_input(target, name, INPUT_UNREADABLE, unreadable)
+                path.write_bytes(b"\xff")
+                self.check_incomplete_input(target, name, INPUT_UNREADABLE, unreadable)
+                path.write_text("broken: [\n", encoding="utf-8")
+                self.check_incomplete_input(target, name, INPUT_YAML_SYNTAX, syntax)
 
     def test_invalid_configuration_is_a_repository_failure(self) -> None:
         with TemporaryDirectory() as directory:
@@ -463,6 +634,12 @@ class RepositoryFailureTests(IntegrationTestCase):
                 self.assertEqual(
                     result.measurement.value.lint_outcome, "incomplete"
                 )
+
+                # Even a completed mixed result must not leak partial JSON
+                # if its serialization fails.
+                with patch("orb_lint.cli._serialize", side_effect=RuntimeError):
+                    failed = self._invoke(target, "--format", "json")
+                self.assertEqual((failed.code, failed.out), (EXIT_OPERATIONAL, ""))
 
     def test_selected_continuation_syntax_error_alone_fails(self) -> None:
         with TemporaryDirectory() as directory:

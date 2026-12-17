@@ -1,0 +1,4 @@
+ignore:
+  - rule: ORB-004
+    path: .circleci/test-deploy.yml
+    reason: Test the candidate CLI revision and the expected installation failure for an invalid ref.
