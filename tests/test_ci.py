@@ -159,7 +159,11 @@ class ConfigDiscoveryTests(unittest.TestCase):
         self.assertEqual(route.injected_key, "policy")
         result = _run_repository(self.root)
         self.assertEqual(result.diagnostics, ())
-        self.assertEqual(result.results, ())
+        # Only the local, non-injected "other" alias is unpinned.
+        [finding] = result.evaluation.findings
+        self.assertEqual(
+            (finding.rule_id, finding.path, finding.line), ("ORB-002", DEFAULT, 2)
+        )
 
     def test_only_selected_yaml_is_parsed_and_one_bad_input_is_reported_once(self) -> None:
         self.setup_jobs(

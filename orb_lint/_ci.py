@@ -9,6 +9,7 @@ import re
 from typing import Iterator
 
 import yaml
+from yaml.events import AliasEvent
 from yaml.nodes import MappingNode, Node, ScalarNode, SequenceNode
 
 from orb_lint._configuration import CONFIGURATION_FILENAME
@@ -19,6 +20,22 @@ from orb_lint.failure import Diagnostic, INPUT_YAML_SYNTAX, RepositoryInputError
 _ENTRY_PATHS = (".circleci/config.yml", ".circleci/config.yaml")
 _DEFAULT_CONTINUATION = ".circleci/test-deploy.yml"
 _ORB_TOOLS_V12 = re.compile(r"circleci/orb-tools@12(?:\.[0-9]+){0,2}")
+
+
+class _SourceLoader(yaml.SafeLoader):
+    """Preserve the use site of scalar aliases used as mapping keys."""
+
+    def compose_node(self, parent, index) -> Node:
+        is_key = isinstance(parent, MappingNode) and index is None
+        event = self.peek_event() if is_key else None
+        node = super().compose_node(parent, index)
+        if isinstance(event, AliasEvent) and isinstance(node, ScalarNode):
+            # PyYAML normally reuses the anchor node, including its position.
+            # Keep shared mappings intact so merges retain their original keys.
+            return ScalarNode(
+                node.tag, node.value, event.start_mark, event.end_mark, node.style
+            )
+        return node
 
 
 @dataclass(frozen=True)
@@ -79,7 +96,7 @@ def read_yaml(repository: Path, path: Path) -> Document | None:
     relative = local.relative_to(repository).as_posix()
     text = read_text(repository, local)
     try:
-        documents = list(yaml.compose_all(text, Loader=yaml.SafeLoader))
+        documents = list(yaml.compose_all(text, Loader=_SourceLoader))
     except yaml.YAMLError as error:
         raise RepositoryInputError(
             Diagnostic(INPUT_YAML_SYNTAX, relative, "invalid YAML syntax")

@@ -42,8 +42,8 @@ PROD = ".circleci/config.yml"
 FIXTURES = Path(__file__).parent / "fixtures" / "orb001"
 
 
-def _orb001_measurement(result: _ExecutionResult) -> _RuleMeasurement:
-    [rule] = [r for r in result.measurement.value.rules if r.rule_id == RULE_ID]
+def _measurement(result: _ExecutionResult, rule_id: str) -> _RuleMeasurement:
+    [rule] = [r for r in result.measurement.value.rules if r.rule_id == rule_id]
     return rule
 
 
@@ -204,7 +204,48 @@ class IgnoreIntegrationTests(IntegrationTestCase):
         self.assertEqual(finding["ignore_reason"], "permanent")
         self.assertIsNone(finding["ignore_expires"])
         # Phase 2 boundary: measurement observes evaluation, not enforcement.
-        self.assertEqual(_orb001_measurement(result).finding_count, 1)
+        self.assertEqual(_measurement(result, RULE_ID).finding_count, 1)
+
+    def test_orb002_path_ignore_preserves_raw_warning_count(self) -> None:
+        configuration = (
+            f"ignore:\n  - rule: ORB-002\n    path: {DEV}\n    reason: test only\n"
+        )
+        for ignored in (False, True):
+            with self.subTest(ignored=ignored), TemporaryDirectory() as directory:
+                target = self.repository(
+                    directory,
+                    files=(PROD, DEV),
+                    configuration=configuration if ignored else None,
+                )
+                (target / PROD).write_text(
+                    "orbs:\n  tools: circleci/orb-tools@12.5.0\n"
+                    "  policy:\n    orbss/orb-lint@1\n"
+                    "workflows:\n  build:\n    jobs:\n"
+                    "      - tools/continue: {inject_orb: false}\n",
+                    encoding="utf-8",
+                )
+                (target / DEV).write_text(
+                    "orbs:\n  policy:\n    orbss/orb-lint@1\n", encoding="utf-8"
+                )
+
+                text, js = self.both(target)
+                self.assertEqual(text.code, EXIT_OK)
+                self.assertNotIn("orb-lint: OK", text.out)
+                self.assertEqual((text.err, js.err), ("", ""))
+                document = self.document(js)
+                self.assertEqual(document["diagnostics"], [])
+                self.assertCountEqual(
+                    _json_findings(document),
+                    [(PROD, 3, "ORB-002", False), (DEV, 2, "ORB-002", ignored)],
+                )
+                for finding in document["findings"]:
+                    self.assertEqual(finding["severity"], "warning")
+                    reason = "test only" if finding["ignored"] else None
+                    self.assertEqual(finding["ignore_reason"], reason)
+
+                result = _run_repository(target)
+                self.assertEqual(_measurement(result, RULE_ID).finding_count, 0)
+                self.assertEqual(_measurement(result, "ORB-002").finding_count, 2)
 
     def test_ignoring_changes_exit_code_but_not_the_finding(self) -> None:
         # The same repository, with and without the ignore. The finding itself
@@ -316,7 +357,7 @@ class RepositoryFailureTests(IntegrationTestCase):
             result = _run_repository(target)
 
         self.assertEqual(document["findings"], [])
-        self.assertIsNone(_orb001_measurement(result).finding_count)
+        self.assertIsNone(_measurement(result, RULE_ID).finding_count)
         for rule in result.measurement.value.rules:
             self.assertFalse(rule.evaluated)
 
@@ -346,7 +387,7 @@ class RepositoryFailureTests(IntegrationTestCase):
             (target / PROD).write_bytes(b"\xff\xfe\x00bad")
             result = _run_repository(target)
 
-        rule = _orb001_measurement(result)
+        rule = _measurement(result, RULE_ID)
         self.assertFalse(rule.evaluated)
         self.assertIsNone(rule.finding_count)
 
@@ -368,7 +409,8 @@ class RepositoryFailureTests(IntegrationTestCase):
                 self.assertEqual(finding["path"], PROD)
                 self.assertEqual(finding["ignored"], ignored)
                 result = _run_repository(target)
-                self.assertEqual(_orb001_measurement(result).finding_count, 1)
+                self.assertEqual(_measurement(result, RULE_ID).finding_count, 1)
+                self.assertIsNone(_measurement(result, "ORB-002").finding_count)
                 self.assertEqual(result.evaluation.lint_outcome, "incomplete")
                 self.assertEqual(
                     result.measurement.value.lint_outcome, "incomplete"
@@ -391,7 +433,7 @@ class RepositoryFailureTests(IntegrationTestCase):
             document = self.check_failure(target, "next.yml", "INPUT-003")
             self.assertEqual(document["findings"], [])
             result = _run_repository(target)
-            self.assertEqual(_orb001_measurement(result).finding_count, 0)
+            self.assertEqual(_measurement(result, RULE_ID).finding_count, 0)
             self.assertEqual(result.evaluation.lint_outcome, "incomplete")
 
 
@@ -468,8 +510,8 @@ class Phase2RegressionTests(IntegrationTestCase):
             first = _run_repository(self.repository(one, files=(PROD,)))
             second = _run_repository(self.repository(two))
 
-        self.assertEqual(_orb001_measurement(first).finding_count, 1)
-        self.assertEqual(_orb001_measurement(second).finding_count, 0)
+        self.assertEqual(_measurement(first, RULE_ID).finding_count, 1)
+        self.assertEqual(_measurement(second, RULE_ID).finding_count, 0)
         self.assertNotEqual(
             first.measurement.value.target, second.measurement.value.target
         )

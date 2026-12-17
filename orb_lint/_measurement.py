@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from orb_lint.rules.orb001 import Finding
+from orb_lint.rules import Finding
 
 
 _LintOutcome = Literal["passed", "violations", "incomplete"]

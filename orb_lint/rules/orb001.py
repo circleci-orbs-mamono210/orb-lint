@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 from pathlib import Path
 import re
 
 from orb_lint._inputs import inside_checkout, read_text, regular_file
 from orb_lint.failure import Severity
+from orb_lint.rules import Finding
 
 RULE_ID = "ORB-001"
 MESSAGE = "publishing context placeholder must be replaced before production use"
@@ -24,16 +24,6 @@ _CANDIDATE_ROOT_FILES = (
     Path(".circleci/test-deploy.yaml"),
     Path("src/@orb.yml"),
 )
-
-
-@dataclass(frozen=True)
-class Finding:
-    rule_id: str
-    path: str
-    line: int
-    message: str
-    # Defaulted so existing positional construction stays valid.
-    severity: Severity = "error"
 
 
 def _candidate_files(repository: Path) -> list[Path]:

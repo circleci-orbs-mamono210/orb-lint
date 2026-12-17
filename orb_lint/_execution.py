@@ -21,7 +21,9 @@ from orb_lint._configuration import (
     load_configuration,
 )
 from orb_lint.failure import Diagnostic, RepositoryInputError, Severity
-from orb_lint.rules.orb001 import RULE_ID, Finding, check_orb001
+from orb_lint.rules import Finding
+from orb_lint.rules.orb001 import RULE_ID as ORB001_ID, check_orb001
+from orb_lint.rules.orb002 import RULE_ID as ORB002_ID, check_orb002
 
 
 @dataclass(frozen=True)
@@ -128,5 +130,8 @@ def _execute(target: Path, rules: tuple[_Rule, ...]) -> _ExecutionResult:
 
 def _run_repository(repository: Path) -> _ExecutionResult:
     # ORB-001 reads text independently of the selected YAML documents.
-    rules = (_Rule(RULE_ID, lambda root, _: check_orb001(root), needs_ci=False),)
+    rules = (
+        _Rule(ORB001_ID, lambda root, _: check_orb001(root), needs_ci=False),
+        _Rule(ORB002_ID, lambda _, routes: check_orb002(routes)),
+    )
     return _execute(repository.resolve(), rules)
