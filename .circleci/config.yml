@@ -3,6 +3,7 @@ setup: true
 
 orbs:
   orb-tools: circleci/orb-tools@12.5.0
+  orb-lint: orbss/orb-lint@0.3.0
 
 filters: &filters
   tags:
@@ -27,6 +28,11 @@ jobs:
 workflows:
   phase-1-2:
     jobs:
+      - orb-lint/lint:
+          name: orb-lint
+          filters:
+            tags:
+              ignore: /.*/
       - python-tests:
           filters: *filters
       - orb-tools/lint:

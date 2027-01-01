@@ -321,7 +321,8 @@ class JsonCliTests(unittest.TestCase):
                     f"    expires: 2026-12-31\n"
                 ),
             )
-            code, out, err = self._run(str(target), "--format", "json")
+            with patch("orb_lint._execution._today", return_value=date(2026, 12, 31)):
+                code, out, err = self._run(str(target), "--format", "json")
 
         self.assertEqual(code, EXIT_REPOSITORY)
         self.assertEqual(err, "")

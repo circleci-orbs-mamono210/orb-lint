@@ -50,6 +50,7 @@ class BootstrapContractTests(unittest.TestCase):
         )
         self.assertIs(setup["setup"], True)
         self.assertEqual(setup["orbs"]["orb-tools"], "circleci/orb-tools@12.5.0")
+        self.assertEqual(setup["orbs"]["orb-lint"], "orbss/orb-lint@0.3.0")
         calls = setup["workflows"]["phase-1-2"]["jobs"]
         checks = [
             "python-tests",
@@ -57,11 +58,17 @@ class BootstrapContractTests(unittest.TestCase):
             "orb-tools/review",
             "orb-tools/pack",
         ]
-        self.assertEqual(len(calls), len(checks) + 1)
+        expected = checks + ["orb-tools/continue", "orb-lint/lint"]
+        self.assertEqual(len(calls), len(expected))
         jobs = {name: args for job in calls for name, args in job.items()}
-        self.assertCountEqual(jobs, checks + ["orb-tools/continue"])
+        self.assertCountEqual(jobs, expected)
+        self.assertEqual(
+            jobs["orb-lint/lint"],
+            {"name": "orb-lint", "filters": {"tags": {"ignore": "/.*/"}}},
+        )
         for args in jobs.values():
             self.assertNotIn("context", args)
+            self.assertNotIn("orb-lint", args.get("requires", []))
         self.assertEqual(jobs["orb-tools/review"]["exclude"], "RC006")
         pack, continuation = jobs["orb-tools/pack"], jobs["orb-tools/continue"]
         self.assertCountEqual(continuation["requires"], checks)
